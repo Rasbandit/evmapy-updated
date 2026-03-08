@@ -342,6 +342,7 @@ def validate_parameters(config):
         'actions':  [
             ('hold', [float, int]),
             ('mode', str),
+            ('modifier_keys', list),
         ],
         'axes':     [],
         'buttons':  [],
@@ -418,6 +419,21 @@ def validate_action(action):
                 raise ConfigError("unknown key '%s'" % key)
         if len(set(target)) != len(target):
             raise ConfigError("duplicate event(s) in action target")
+    modifier_keys = action.get('modifier_keys')
+    if modifier_keys:
+        if action['type'] != 'key':
+            raise ConfigError("modifier_keys requires type 'key'")
+        if action['mode'] != 'all':
+            raise ConfigError("modifier_keys requires mode 'all'")
+        if len(trigger) < 2:
+            raise ConfigError("modifier_keys requires at least 2 triggers")
+        if hold > 0:
+            raise ConfigError("modifier_keys cannot be used with hold")
+        for key in modifier_keys:
+            if key not in evdev.ecodes.ecodes:
+                raise ConfigError("unknown modifier key '%s'" % key)
+        if len(set(modifier_keys)) != len(modifier_keys):
+            raise ConfigError("duplicate event(s) in modifier_keys")
     if action['mode'] == 'sequence':
         if hold > 0:
             raise ConfigError("hold time cannot be positive for sequences")

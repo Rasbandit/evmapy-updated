@@ -66,6 +66,8 @@ class Multiplexer(object):
         self._logger = logging.getLogger()
         self._poll = None
         self._uinput = None
+        self._held_modifier_counts = {}
+        self._action_modifier_state = {}
         try:
             signal.signal(signal.SIGHUP, signal.SIG_IGN)
             info = evmapy.util.get_app_info()
@@ -260,7 +262,13 @@ class Multiplexer(object):
         """
         for (action, start) in actions:
             self._logger.debug("action=%s, start=%s", action, start)
-            if action['hold'] == 0:
+            modifier_keys = action.get('modifier_keys')
+            if modifier_keys and action['hold'] == 0:
+                if start:
+                    self._modifier_activate(action, modifier_keys)
+                else:
+                    self._modifier_deactivate(action, modifier_keys)
+            elif action['hold'] == 0:
                 if start:
                     if action['type'] == 'key':
                         self._uinput_synthesize(action, press=True)
@@ -308,6 +316,85 @@ class Multiplexer(object):
         elif action['type'] == 'exec':
             self._execute_program(action)
         del self._delayed[0]
+
+    def _modifier_activate(self, action, modifier_keys):
+        """
+        Handle activation of a modifier key action. Press modifier keys
+        if not already held, then tap the target keys.
+
+        :param action: action dictionary with modifier_keys
+        :type action: dict
+        :param modifier_keys: list of key names to hold
+        :type modifier_keys: list
+        :returns: None
+        """
+        if not self._uinput:
+            return
+        action_id = action['id']
+        # Press modifier keys if this action hasn't already claimed them
+        if not self._action_modifier_state.get(action_id):
+            self._action_modifier_state[action_id] = True
+            action['_modifiers_active'] = True
+            for key in modifier_keys:
+                count = self._held_modifier_counts.get(key, 0)
+                self._held_modifier_counts[key] = count + 1
+                if count == 0:
+                    etype = evdev.ecodes.ecodes['EV_KEY']
+                    ecode = evdev.ecodes.ecodes[key]
+                    self._logger.debug(
+                        "modifier press: %s (code %02d)", key, ecode
+                    )
+                    self._uinput.write(etype, ecode, 1)
+                    self._uinput.syn()
+        # Tap target keys (press then release)
+        target_keys = evmapy.util.as_list(action['target'])
+        for key in target_keys:
+            etype = evdev.ecodes.ecodes['EV_KEY']
+            ecode = evdev.ecodes.ecodes[key]
+            self._uinput.write(etype, ecode, 1)
+            self._uinput.syn()
+        for key in target_keys:
+            etype = evdev.ecodes.ecodes['EV_KEY']
+            ecode = evdev.ecodes.ecodes[key]
+            self._uinput.write(etype, ecode, 0)
+            self._uinput.syn()
+
+    def _modifier_deactivate(self, action, modifier_keys):
+        """
+        Handle deactivation of a modifier key action. Release modifier
+        keys only when the modifier trigger (first trigger) is released.
+
+        :param action: action dictionary with modifier_keys
+        :type action: dict
+        :param modifier_keys: list of key names that may be held
+        :type modifier_keys: list
+        :returns: None
+        """
+        event_index = action.get('_event_index', 0)
+        if event_index != 0:
+            # Non-modifier trigger released (e.g., RB released while
+            # Select still held) — modifier keys stay held
+            return
+        action_id = action['id']
+        if not self._action_modifier_state.get(action_id):
+            return
+        self._action_modifier_state[action_id] = False
+        action['_modifiers_active'] = False
+        if not self._uinput:
+            return
+        for key in modifier_keys:
+            count = self._held_modifier_counts.get(key, 0)
+            if count > 0:
+                self._held_modifier_counts[key] = count - 1
+                if count - 1 == 0:
+                    etype = evdev.ecodes.ecodes['EV_KEY']
+                    ecode = evdev.ecodes.ecodes[key]
+                    self._logger.debug(
+                        "modifier release: %s (code %02d)", key, ecode
+                    )
+                    self._uinput.write(etype, ecode, 0)
+                    self._uinput.syn()
+                    del self._held_modifier_counts[key]
 
     def _uinput_synthesize(self, action, press):
         """

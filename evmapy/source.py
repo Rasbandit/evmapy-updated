@@ -197,9 +197,17 @@ class Source(object):
             if event_active:
                 action['trigger_active'][event_index] = True
                 if action['mode'] == 'any' or all(action['trigger_active']):
+                    action['_event_index'] = event_index
                     retval.append((action, True))
             else:
                 if action['mode'] == 'any' or all(action['trigger_active']):
+                    action['_event_index'] = event_index
+                    retval.append((action, False))
+                elif (action.get('modifier_keys') and event_index == 0
+                      and action.get('_modifiers_active')):
+                    # Modifier trigger released while chord wasn't fully
+                    # active — still need to release held modifier keys
+                    action['_event_index'] = event_index
                     retval.append((action, False))
                 action['trigger_active'][event_index] = False
         else:
